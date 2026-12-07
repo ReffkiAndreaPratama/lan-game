@@ -4,15 +4,13 @@ All notable changes to LAN Game are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and this project uses [Semantic Versioning](https://semver.org/).
 
-## [1.0.0] - 2026-12-07
+## 1.0.0 - 2026-12-06
+
+First public release.
 
 ### Added
 
-- Multiplayer Tic-Tac-Toe over LAN with 5-character room codes.
-- Join as X or O, turn validation and occupied-cell checks.
-- Win/draw detection with highlighted winning line and round counter.
-- "Ronde Baru" reset without leaving the room.
-- HTTP API: `/api/info`, `/api/room`, `/api/join`, `/api/move`, `/api/reset`.
-- LAN-friendly launcher (`-Port`, `-NoBrowser`).
-- `Test-LanGame.ps1` smoke test and GitHub Actions CI workflow.
-- English and Indonesian documentation.
+- Tic-Tac-Toe rooms over the LAN: create a room, join as X or O, play, reset.
+- Server-side board, turn enforcement, win/draw detection with the winning line.
+- Phone-friendly web UI, in-memory rooms, JSON API.
+- Self test (9 checks) and GitHub Actions CI.

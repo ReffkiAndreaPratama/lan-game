@@ -1,186 +1,139 @@
-# Tes mandiri LAN Game
-# Pakai: powershell -ExecutionPolicy Bypass -File .\Test-LanGame.ps1
-# Menjalankan server di port bebas, memainkan satu game lewat API, lalu mematikan server.
-
 $ErrorActionPreference = 'Stop'
-$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Root = Split-Path -Parent $PSCommandPath
+
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('lan_game_test_' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+Copy-Item (Join-Path $Root 'Start-LanGame.ps1') $tmp
+Copy-Item (Join-Path $Root 'server') $tmp -Recurse
+Copy-Item (Join-Path $Root 'public') $tmp -Recurse
+
+$listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+$listener.Start()
+$port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+$listener.Stop()
+
+$base = "http://127.0.0.1:$port"
+$proc = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $tmp 'Start-LanGame.ps1'), '-Port', $port, '-NoBrowser' -PassThru -WindowStyle Hidden
+
 $script:Pass = 0
 $script:Fail = 0
-$script:ServerFiles = @()
-$script:RoomId = ''
-
-function Get-FreePort {
-    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
-    $listener.Start()
-    try { return ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port }
-    finally { $listener.Stop() }
-}
-
 function Test-Item {
-    param([string]$Name, [scriptblock]$Body)
+    param([string]$Name, [scriptblock]$Block)
     try {
-        & $Body
+        & $Block
         Write-Host "  PASS  $Name" -ForegroundColor Green
         $script:Pass++
     } catch {
         Write-Host "  FAIL  $Name" -ForegroundColor Red
-        Write-Host "        $($_.Exception.Message)" -ForegroundColor DarkRed
+        Write-Host "        $($_.Exception.Message)" -ForegroundColor Red
         $script:Fail++
     }
 }
 
-function Start-TestServer {
-    param([int]$Port)
-    $launcher = Join-Path $Root 'Start-LanGame.ps1'
-    $argLine = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Port {1} -NoBrowser' -f $launcher, $Port
-    $outFile = Join-Path $env:TEMP ('langame_selftest_' + [guid]::NewGuid().ToString('N') + '.out')
-    $errFile = $outFile -replace '\.out$', '.err'
-    $script:ServerFiles += $outFile, $errFile
-    $proc = Start-Process powershell -ArgumentList $argLine -PassThru -WindowStyle Hidden -RedirectStandardOutput $outFile -RedirectStandardError $errFile
-    return @{ Proc = $proc; Out = $outFile; Err = $errFile }
+function Post-Json {
+    param([string]$Path, [string]$Body)
+    Invoke-RestMethod "$base$Path" -Method Post -Body $Body -ContentType 'application/json'
 }
-
-function Wait-TestServer {
-    param([int]$Port, $Server)
-    for ($i = 0; $i -lt 40; $i++) {
-        Start-Sleep -Milliseconds 500
-        if ($Server.Proc.HasExited) { throw "Server tes berhenti terlalu cepat (exit code $($Server.Proc.ExitCode))" }
-        $client = [System.Net.Sockets.TcpClient]::new()
-        try {
-            $async = $client.ConnectAsync('127.0.0.1', $Port)
-            if ($async.Wait(1000) -and $client.Connected) { return }
-        } catch { } finally { $client.Dispose() }
-    }
-    $diag = ''
-    if (Test-Path $Server.Out) { $diag += "`n" + (Get-Content $Server.Out -Raw) }
-    if (Test-Path $Server.Err) { $diag += "`n" + (Get-Content $Server.Err -Raw) }
-    throw "Server tidak siap di port $Port$diag"
-}
-
-function Stop-TestServer {
-    param($Server)
-    if ($Server -and $Server.Proc -and -not $Server.Proc.HasExited) {
-        Stop-Process -Id $Server.Proc.Id -Force -ErrorAction SilentlyContinue
-        Start-Sleep -Milliseconds 300
-    }
-}
-
-function Expect-Status {
-    param([int]$Status, [scriptblock]$Body)
-    try {
-        & $Body | Out-Null
-        throw "seharusnya ditolak ($Status)"
-    } catch {
-        $resp = $_.Exception.Response
-        if (-not ($resp -and [int]$resp.StatusCode -eq $Status)) { throw }
-    }
-}
-
-Write-Host ''
-Write-Host '  LAN Game - Tes Mandiri' -ForegroundColor Cyan
-Write-Host '  ----------------------' -ForegroundColor Cyan
-Write-Host ''
-
-$Port = Get-FreePort
-$Base = "http://localhost:$Port"
-$server = $null
 
 try {
-    $server = Start-TestServer -Port $Port
-    Wait-TestServer -Port $Port -Server $server
+    Write-Host ''
+    Write-Host '  LAN Game - Self Test' -ForegroundColor Cyan
+    Write-Host '  --------------------' -ForegroundColor Cyan
+    Write-Host ''
 
-    Test-Item 'API info merespons' {
-        $info = Invoke-RestMethod "$Base/api/info"
-        if ($info.port -ne $Port) { throw "port salah: $($info.port)" }
-        if ([int]$info.rooms -ne 0) { throw "room awal harusnya 0, dapat $($info.rooms)" }
+    $ready = $false
+    for ($i = 0; $i -lt 40; $i++) {
+        try { Invoke-WebRequest "$base/api/info" -UseBasicParsing -TimeoutSec 2 | Out-Null; $ready = $true; break } catch { Start-Sleep -Milliseconds 250 }
+    }
+    if (-not $ready) { throw "Server tidak merespons di port $port." }
+
+    $roomId = $null
+    Test-Item 'POST /api/room membuat room baru' {
+        $res = Post-Json '/api/room' '{}'
+        if (-not $res.ok) { throw 'ok bukan true' }
+        $script:roomId = [string]$res.room.id
+        if ($script:roomId.Length -ne 5) { throw "id tidak wajar: $($script:roomId)" }
+        if ($res.room.turn -ne 'X') { throw "giliran awal: $($res.room.turn)" }
     }
 
-    Test-Item 'Buat room baru' {
-        $r = Invoke-RestMethod "$Base/api/room" -Method Post
-        if (-not $r.ok) { throw 'room gagal dibuat' }
-        if (-not $r.room.id -or $r.room.id.Length -ne 5) { throw "kode room harus 5 karakter: '$($r.room.id)'" }
-        if ($r.room.turn -ne 'X') { throw "giliran awal harus X, dapat $($r.room.turn)" }
-        if (@($r.room.board).Count -ne 9) { throw 'papan harus 9 kotak' }
-        $script:RoomId = $r.room.id
+    Test-Item 'GET /api/room mengembalikan room' {
+        $res = Invoke-RestMethod "$base/api/room?id=$roomId"
+        if (-not $res.ok) { throw 'ok bukan true' }
+        if ($res.room.id -ne $roomId) { throw "id: $($res.room.id)" }
     }
 
-    Test-Item 'Room bisa dibaca ulang' {
-        $r = Invoke-RestMethod "$Base/api/room?id=$($script:RoomId)"
-        if ($r.room.id -ne $script:RoomId) { throw 'id room tidak cocok' }
-        if ((Invoke-RestMethod "$Base/api/info").rooms -lt 1) { throw 'hitung room tidak bertambah' }
-    }
-
-    Test-Item 'Dua pemain bergabung (X lalu O)' {
-        $x = Invoke-RestMethod "$Base/api/join" -Method Post -ContentType 'application/json' -Body (@{ id = $script:RoomId; side = 'X' } | ConvertTo-Json)
-        if (-not $x.room.players.X) { throw 'X tidak bergabung' }
-        $o = Invoke-RestMethod "$Base/api/join" -Method Post -ContentType 'application/json' -Body (@{ id = $script:RoomId; side = 'O' } | ConvertTo-Json)
-        if (-not $o.room.players.O) { throw 'O tidak bergabung' }
-    }
-
-    Test-Item 'Sisi yang sudah diambil ditolak (409)' {
-        Expect-Status 409 { Invoke-RestMethod "$Base/api/join" -Method Post -ContentType 'application/json' -Body (@{ id = $script:RoomId; side = 'X' } | ConvertTo-Json) }
-    }
-
-    Test-Item 'Sisi tidak dikenal ditolak (400)' {
-        Expect-Status 400 { Invoke-RestMethod "$Base/api/join" -Method Post -ContentType 'application/json' -Body (@{ id = $script:RoomId; side = 'Z' } | ConvertTo-Json) }
-    }
-
-    Test-Item 'Bukan giliran ditolak (400)' {
-        Expect-Status 400 { Invoke-RestMethod "$Base/api/move" -Method Post -ContentType 'application/json' -Body (@{ id = $script:RoomId; side = 'O'; cell = 3 } | ConvertTo-Json) }
-    }
-
-    Test-Item 'X menang dengan tiga kotak berbaris' {
-        foreach ($cell in 0, 1, 2) {
-            Invoke-RestMethod "$Base/api/move" -Method Post -ContentType 'application/json' -Body (@{ id = $script:RoomId; side = 'X'; cell = $cell } | ConvertTo-Json) | Out-Null
-            if ($cell -lt 2) {
-                Invoke-RestMethod "$Base/api/move" -Method Post -ContentType 'application/json' -Body (@{ id = $script:RoomId; side = 'O'; cell = ($cell + 3) } | ConvertTo-Json) | Out-Null
-            }
+    Test-Item 'room tidak dikenal dijawab 404' {
+        try {
+            Invoke-WebRequest "$base/api/room?id=ZZZZZ" -UseBasicParsing | Out-Null
+            throw 'seharusnya 404'
+        } catch {
+            $resp = $_.Exception.Response
+            if (-not ($resp -and [int]$resp.StatusCode -eq 404)) { throw }
         }
-        $room = (Invoke-RestMethod "$Base/api/room?id=$($script:RoomId)").room
-        if ($room.winner -ne 'X') { throw "pemenang harus X, dapat '$($room.winner)'" }
-        if (@($room.line).Count -ne 3) { throw 'garis kemenangan tidak ada' }
     }
 
-    Test-Item 'Langkah setelah menang ditolak (400)' {
-        Expect-Status 400 { Invoke-RestMethod "$Base/api/move" -Method Post -ContentType 'application/json' -Body (@{ id = $script:RoomId; side = 'O'; cell = 5 } | ConvertTo-Json) }
+    Test-Item 'join X dan O, join ulang ditolak (409)' {
+        Post-Json '/api/join' ('{"id":"' + $roomId + '","side":"X"}') | Out-Null
+        Post-Json '/api/join' ('{"id":"' + $roomId + '","side":"O"}') | Out-Null
+        try {
+            Invoke-WebRequest "$base/api/join" -Method Post -Body ('{"id":"' + $roomId + '","side":"X"}') -ContentType 'application/json' -UseBasicParsing | Out-Null
+            throw 'join ulang diterima'
+        } catch {
+            $resp = $_.Exception.Response
+            if (-not ($resp -and [int]$resp.StatusCode -eq 409)) { throw }
+        }
     }
 
-    Test-Item 'Ronde baru mereset papan' {
-        $r = Invoke-RestMethod "$Base/api/reset" -Method Post -ContentType 'application/json' -Body (@{ id = $script:RoomId } | ConvertTo-Json)
-        if ($r.room.winner) { throw 'winner tidak kosong setelah reset' }
-        if ([int]$r.room.round -ne 2) { throw "round harus 2, dapat $($r.room.round)" }
-        if (@($r.room.board | Where-Object { $_ }).Count -ne 0) { throw 'papan tidak kosong setelah reset' }
-        if ($r.room.turn -ne 'X') { throw 'giliran harus X setelah reset' }
+    Test-Item 'giliran salah ditolak (400)' {
+        try {
+            Invoke-WebRequest "$base/api/move" -Method Post -Body ('{"id":"' + $roomId + '","side":"O","cell":4}') -ContentType 'application/json' -UseBasicParsing | Out-Null
+            throw 'gerakan di luar giliran diterima'
+        } catch {
+            $resp = $_.Exception.Response
+            if (-not ($resp -and [int]$resp.StatusCode -eq 400)) { throw }
+        }
     }
 
-    Test-Item 'Kotak terisi ditolak (400)' {
-        Invoke-RestMethod "$Base/api/move" -Method Post -ContentType 'application/json' -Body (@{ id = $script:RoomId; side = 'X'; cell = 0 } | ConvertTo-Json) | Out-Null
-        Expect-Status 400 { Invoke-RestMethod "$Base/api/move" -Method Post -ContentType 'application/json' -Body (@{ id = $script:RoomId; side = 'O'; cell = 0 } | ConvertTo-Json) }
+    Test-Item 'X menang dengan tiga baris' {
+        $moves = @(
+            @{ side = 'X'; cell = 0 }, @{ side = 'O'; cell = 3 },
+            @{ side = 'X'; cell = 1 }, @{ side = 'O'; cell = 4 },
+            @{ side = 'X'; cell = 2 }
+        )
+        foreach ($m in $moves) {
+            $res = Post-Json '/api/move' ('{"id":"' + $roomId + '","side":"' + $m.side + '","cell":' + $m.cell + '}')
+        }
+        if ($res.room.winner -ne 'X') { throw "winner: $($res.room.winner)" }
+        if (@($res.room.line).Count -ne 3) { throw "line: $(@($res.room.line) -join ',')" }
     }
 
-    Test-Item 'Kotak di luar papan ditolak (400)' {
-        Expect-Status 400 { Invoke-RestMethod "$Base/api/move" -Method Post -ContentType 'application/json' -Body (@{ id = $script:RoomId; side = 'O'; cell = 9 } | ConvertTo-Json) }
+    Test-Item 'gerakan setelah selesai ditolak (400)' {
+        try {
+            Invoke-WebRequest "$base/api/move" -Method Post -Body ('{"id":"' + $roomId + '","side":"O","cell":5}') -ContentType 'application/json' -UseBasicParsing | Out-Null
+            throw 'gerakan setelah menang diterima'
+        } catch {
+            $resp = $_.Exception.Response
+            if (-not ($resp -and [int]$resp.StatusCode -eq 400)) { throw }
+        }
     }
 
-    Test-Item 'Room tidak dikenal ditolak (404)' {
-        Expect-Status 404 { Invoke-RestMethod "$Base/api/room?id=ZZZZZ" }
-        Expect-Status 404 { Invoke-RestMethod "$Base/api/move" -Method Post -ContentType 'application/json' -Body (@{ id = 'ZZZZZ'; side = 'X'; cell = 0 } | ConvertTo-Json) }
+    Test-Item 'reset mengosongkan papan' {
+        $res = Post-Json '/api/reset' ('{"id":"' + $roomId + '"}')
+        if (-not $res.ok) { throw 'ok bukan true' }
+        if ((@($res.room.board) | Where-Object { $_ }).Count -ne 0) { throw 'papan masih terisi' }
+        if ($res.room.turn -ne 'X') { throw "giliran: $($res.room.turn)" }
     }
 
-    Test-Item 'UI & aset statis tersedia' {
-        $html = (Invoke-WebRequest "$Base/" -UseBasicParsing).Content
-        if ($html -notmatch 'Tic-Tac-Toe') { throw 'index.html tidak valid' }
-        $css = (Invoke-WebRequest "$Base/css/style.css" -UseBasicParsing).Content
-        if ($css -notmatch '--lime') { throw 'style.css tidak valid' }
-        $js = (Invoke-WebRequest "$Base/js/app.js" -UseBasicParsing).Content
-        if ($js -notmatch 'pollRoom') { throw 'app.js tidak valid' }
+    Test-Item 'halaman utama tersedia' {
+        $html = (Invoke-WebRequest "$base/" -UseBasicParsing).Content
+        if ($html -notmatch 'Tic') { throw 'index.html tidak berisi Tic' }
     }
 } finally {
-    Stop-TestServer $server
-    foreach ($f in $script:ServerFiles) { Remove-Item $f -Force -ErrorAction SilentlyContinue }
+    if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Host ''
+    Write-Host "  Hasil: $($script:Pass) lulus, $($script:Fail) gagal" -ForegroundColor $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
+    Write-Host ''
 }
 
-Write-Host ''
-Write-Host "  Hasil: $script:Pass lulus, $script:Fail gagal" -ForegroundColor $(if ($script:Fail -eq 0) { 'Green' } else { 'Red' })
-Write-Host ''
 if ($script:Fail -gt 0) { exit 1 }

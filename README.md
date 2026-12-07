@@ -1,40 +1,59 @@
 # LAN Game - Tic-Tac-Toe
 
-Main Tic-Tac-Toe berdua lewat Wi-Fi rumah: satu orang buka di HP, satu lagi di TV/
-laptop. Server kecil di PC menyimpan state room.
+Play Tic-Tac-Toe with anyone on your home network: the PC runs a tiny server,
+every phone, tablet or TV opens the page in its browser. No app, no internet,
+no account.
 
-## Jalankan
+![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D6)
+![PowerShell 5.1+](https://img.shields.io/badge/PowerShell-5.1%2B-5391FE)
+![Dependencies: none](https://img.shields.io/badge/dependencies-none-success)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+
+Bahasa Indonesia: [README.id.md](README.id.md)
+
+## Features
+
+- Create a room and share the 5-letter code, or join with a code.
+- Two players (X and O), server keeps the board and enforces the turns.
+- Win / draw detection with the winning line highlighted.
+- Rematch button resets the board.
+- Rooms live in memory - restarting the server clears them.
+
+## Usage
 
 ```powershell
-.\Start-LanGame.bat
-# atau
-powershell -ExecutionPolicy Bypass -File .\Start-LanGame.ps1
+.\Start-LanGame.ps1               # port 8769 + open the browser
+.\Start-LanGame.ps1 -Port 9000    # custom port
+.\Start-LanGame.ps1 -NoBrowser    # server only (tests / CI)
 ```
 
-Buka `http://IP-PC:8769/` di kedua perangkat:
-- Perangkat 1: **Buat Room Baru** (jadi X), lalu bagikan kode room (5 huruf).
-- Perangkat 2: masukkan kode, pilih O, **Gabung Room**.
-
-Room tersimpan di memori server (hilang saat server restart). Room terakhir
-diingat browser masing-masing.
+Then open `http://<PC-IP>:8769/` on every device.
 
 ## API
 
-| Endpoint | Method | Body |
-| --- | --- | --- |
-| `/api/room` | POST | buat room baru |
-| `/api/room?id=` | GET | state room |
-| `/api/join` | POST | `{id, side: "X"\|"O"}` |
-| `/api/move` | POST | `{id, side, cell: 0-8}` |
-| `/api/reset` | POST | `{id}` - ronde baru |
+| Endpoint | Method | Body / query | Purpose |
+| --- | --- | --- | --- |
+| `/api/info` | GET | - | IP, port, hostname, room count |
+| `/api/room` | POST | `{}` | Create a room |
+| `/api/room?id=<id>` | GET | - | Fetch a room |
+| `/api/join` | POST | `{"id":"ABC12","side":"X"}` | Join as X or O |
+| `/api/move` | POST | `{"id":"ABC12","side":"X","cell":0}` | Play cell 0-8 |
+| `/api/reset` | POST | `{"id":"ABC12"}` | Start a new round |
 
-## Sudah diuji
+## Requirements
 
-Dengan room sungguhan: X menang lewat urutan X0 O3 X1 O4 X2 (winner terdeteksi),
-langkah setelah selesai ditolak 400, bukan giliran ditolak 400, kotak terisi
-ditolak 400, room tidak ada 404, reset mengosongkan papan.
+- PowerShell 5.1+ (built into Windows 10/11)
+- No external dependencies
 
-## Batasan
+## Tests
 
-- Tanpa autentikasi; kode room 5 huruf cukup untuk keluarga.
-- Refresh 1,2 detik (bukan real-time), cukup untuk game bergiliran.
+```powershell
+powershell -ExecutionPolicy Bypass -File .\Test-LanGame.ps1
+```
+
+9 checks: create/fetch room, unknown room, join and duplicate join, out-of-turn
+move, a full winning game, move after the win, reset, static page.
+
+## License
+
+[MIT](LICENSE) © Reffki Andrea Pratama
